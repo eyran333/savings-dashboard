@@ -44,6 +44,24 @@
   .tbl-wrap { max-height:550px; overflow:auto;}
   .filter-bar { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; align-items:center;}
   .filter-bar input { padding:8px 12px; border:1px solid #ddd; border-radius:6px; flex:1; min-width:180px; font-size:14px;}
+  /* Multi-select filter dropdowns */
+  .ms { position:relative; display:inline-block; }
+  .ms > select { display:none; }
+  .ms-btn { padding:8px 10px; border:1px solid #ddd; border-radius:6px; font-size:14px; background:#fff; cursor:pointer; font-family:inherit; min-width:120px; text-align:right; color:inherit; white-space:nowrap;}
+  .ms-btn.active { border-color:#3498db; color:#2980b9; font-weight:600;}
+  .ms-panel { display:none; position:absolute; top:100%; right:0; z-index:80; margin-top:4px; background:#fff; border:1px solid #d0d6dd; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.18); width:max-content; min-width:180px; max-width:calc(100vw - 16px); max-height:min(260px, 60vh); overflow-x:hidden; overflow-y:auto; padding:4px;}
+  .ms.open .ms-panel { display:grid; grid-template-columns:minmax(0,max-content); align-content:start;}
+  .ms-panel label { display:grid; grid-template-columns:minmax(0,1fr) 18px; align-items:center; gap:10px; padding:6px 10px; cursor:pointer; font-size:14px; border-radius:6px; color:#2c3e50;}
+  .ms-panel label span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .filter-bar .ms-panel input { min-width:0; width:16px; height:16px; flex:none; padding:0; margin:0;}
+  .ms-panel label:hover { background:#eef2f7;}
+  .ms-clear { color:#e74c3c !important; font-size:12px !important; border-bottom:1px solid #ecf0f1; border-radius:0 !important; margin-bottom:2px;}
+  body.dark .ms-btn { background:#262d36; border-color:#2d3540;}
+  body.dark .ms-btn.active { border-color:#5fa9f7; color:#5fa9f7;}
+  body.dark .ms-panel { background:#1c2128; border-color:#2d3540;}
+  body.dark .ms-panel label { color:#e4e6eb;}
+  body.dark .ms-panel label:hover { background:#262d36;}
+  body.dark .ms-clear { border-bottom-color:#2d3540;}
   .filter-bar select { padding:8px 10px; border:1px solid #ddd; border-radius:6px; font-size:14px; background:#fff; cursor:pointer;}
   th.sortable { cursor:pointer; user-select:none;}
   th.sortable:hover { background:#eef2f7;}
@@ -564,21 +582,21 @@ function populateLoanFilterOptions() {
     const cur = sel.value;
     sel.innerHTML = `<option value="">${all}</option>` + [...new Set(vals)].sort().map(v=>`<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
     sel.value = cur;
+    msRefresh(id);
   };
   fill('loanFilterClient', loans.map(l=>l.client).filter(Boolean), 'כל בני המשפחה');
   fill('loanFilterInstitution', loans.map(l=>l.institution).filter(Boolean), 'כל המוסדות');
+  msRefresh('loanFilterKind');
 }
 
 function applyLoanFilter() {
   const q  = (document.getElementById('loanSearch').value||'').toLowerCase();
-  const fc = document.getElementById('loanFilterClient').value;
-  const fi = document.getElementById('loanFilterInstitution').value;
-  const fk = document.getElementById('loanFilterKind').value;
+
   let rows = loans.filter(l => {
     if (q && !(String(l.product).toLowerCase().includes(q) || String(l.institution).toLowerCase().includes(q) || String(l.policy).toLowerCase().includes(q))) return false;
-    if (fc && l.client !== fc) return false;
-    if (fi && l.institution !== fi) return false;
-    if (fk && l.kind !== fk) return false;
+    if (!msMatch('loanFilterClient', l.client)) return false;
+    if (!msMatch('loanFilterInstitution', l.institution)) return false;
+    if (!msMatch('loanFilterKind', l.kind)) return false;
     return true;
   });
   rows = applyManualOrder('loans', rows);
@@ -603,6 +621,7 @@ function applyLoanFilter() {
       <td>${escapeHtml(l.notes) || '—'}</td>
       <td onclick="event.stopPropagation()">
         <div class="row-actions">
+          <button class="btn btn-secondary btn-sm" onclick="openForm(${l.id},'loans',true)">שכפל</button>
           ${freezeButton('loans',l.id)}
           <button class="btn btn-edit btn-sm" onclick="openForm(${l.id},'loans')">ערוך</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAsset(${l.id},'loans')">מחק</button>
@@ -617,7 +636,7 @@ function applyLoanFilter() {
 
 function resetLoanFilters() {
   document.getElementById('loanSearch').value = '';
-  ['loanFilterClient','loanFilterInstitution','loanFilterKind'].forEach(id=>document.getElementById(id).value='');
+  msClear(['loanFilterClient','loanFilterInstitution','loanFilterKind']);
   loanSort = {key:defaultSortKey('loans','balance'), dir:-1};
   applyLoanFilter();
 }
@@ -731,30 +750,68 @@ function endDrag(){
 document.addEventListener('pointerup', endDrag);
 document.addEventListener('pointercancel', endDrag);
 
+// ===== Multi-select filters: each filter <select> becomes a checkbox dropdown =====
+const MS = {};   // id -> Set of selected values
+function msVals(id){ return MS[id] ? [...MS[id]] : []; }
+function msMatch(id, v){ const a = msVals(id); return !a.length || a.includes(v); }
+function msEnsure(id){
+  const sel = document.getElementById(id); if (!sel) return null;
+  if (!sel.parentNode.classList.contains('ms')) {
+    const wrap = document.createElement('span'); wrap.className = 'ms';
+    sel.parentNode.insertBefore(wrap, sel); wrap.appendChild(sel);
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'ms-btn';
+    btn.onclick = e => { e.stopPropagation(); const open = !wrap.classList.contains('open'); document.querySelectorAll('.ms.open').forEach(x=>x.classList.remove('open')); wrap.classList.toggle('open', open); if (open) { panel.style.right = '0px'; const r = panel.getBoundingClientRect(), vw = document.documentElement.clientWidth; if (r.left < 8) panel.style.right = (r.left - 8) + 'px'; else if (r.right > vw - 8) panel.style.right = (r.right - vw + 8) + 'px'; } };
+    const panel = document.createElement('div'); panel.className = 'ms-panel';
+    panel.onclick = e => e.stopPropagation();
+    wrap.appendChild(btn); wrap.appendChild(panel);
+    MS[id] = new Set();
+  }
+  return sel;
+}
+function msRefresh(id){
+  const sel = msEnsure(id); if (!sel) return;
+  const wrap = sel.parentNode, btn = wrap.querySelector('.ms-btn'), panel = wrap.querySelector('.ms-panel');
+  const opts = [...sel.options];
+  const allLabel = (opts.find(o => o.value === '') || {}).textContent || 'הכל';
+  const real = opts.filter(o => o.value !== '');
+  MS[id] = new Set([...MS[id]].filter(v => real.some(o => o.value === v)));   // drop choices that no longer exist
+  panel.innerHTML = '<label class="ms-clear"><span>ניקוי בחירה</span><input type="checkbox" data-clear="1"></label>' +
+    real.map(o => `<label><span>${escapeHtml(o.textContent)}</span><input type="checkbox" value="${escapeHtml(o.value)}"${MS[id].has(o.value)?' checked':''}></label>`).join('');
+  panel.querySelectorAll('input').forEach(cb => cb.onchange = () => {
+    if (cb.dataset.clear) MS[id].clear();
+    else if (cb.checked) MS[id].add(cb.value); else MS[id].delete(cb.value);
+    msRefresh(id);
+    sel.dispatchEvent(new Event('change'));   // the existing filter code listens for this
+  });
+  const n = MS[id].size;
+  btn.classList.toggle('active', n > 0);
+  btn.textContent = (n === 0 ? allLabel : n === 1 ? real.find(o => o.value === [...MS[id]][0]).textContent : n + ' נבחרו') + ' ▾';
+}
+function msClear(ids){ ids.forEach(id => { msEnsure(id); MS[id].clear(); msRefresh(id); }); }
+document.addEventListener('click', () => document.querySelectorAll('.ms.open').forEach(x => x.classList.remove('open')));
+
 function populateFilterOptions() {
   const fill = (id, vals, allLabel) => {
     const sel = document.getElementById(id);
     const cur = sel.value;
     sel.innerHTML = `<option value="">${allLabel}</option>` + [...new Set(vals)].sort().map(v=>`<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
     sel.value = cur;
+    msRefresh(id);
   };
   fill('filterClient', assets.map(a=>a.client).filter(Boolean), 'כל בני המשפחה');
   fill('filterProduct', assets.map(a=>a.product).filter(Boolean), 'כל המוצרים');
   fill('filterInstitution', assets.map(a=>a.institution).filter(Boolean), 'כל המוסדות');
+  msRefresh('filterKind');
 }
 
 function applyFilter() {
   const q = (document.getElementById('search').value||'').toLowerCase();
-  const fc = document.getElementById('filterClient').value;
-  const fp = document.getElementById('filterProduct').value;
-  const fi = document.getElementById('filterInstitution').value;
-  const fk = document.getElementById('filterKind').value;
   let rows = assets.filter(a => {
     if (q && !(String(a.product).toLowerCase().includes(q) || String(a.institution).toLowerCase().includes(q) || String(a.policy).toLowerCase().includes(q))) return false;
-    if (fc && a.client !== fc) return false;
-    if (fp && a.product !== fp) return false;
-    if (fi && a.institution !== fi) return false;
-    if (fk && a.kind !== fk) return false;
+    if (!msMatch('filterClient', a.client)) return false;
+    if (!msMatch('filterProduct', a.product)) return false;
+    if (!msMatch('filterInstitution', a.institution)) return false;
+    if (!msMatch('filterKind', a.kind)) return false;
     if (filter.type === 'product' && a.product !== filter.value) return false;
     if (filter.type === 'client' && a.client !== filter.value) return false;
     if (filter.type === 'institution' && a.institution !== filter.value) return false;
@@ -780,7 +837,7 @@ function applyFilter() {
 function clearGraphFilter() { filter={type:null,value:null}; applyFilter(); }
 function resetFilters() {
   document.getElementById('search').value = '';
-  ['filterClient','filterProduct','filterInstitution','filterKind'].forEach(id=>document.getElementById(id).value='');
+  msClear(['filterClient','filterProduct','filterInstitution','filterKind']);
   filter = {type:null,value:null};
   sortState = {key:defaultSortKey('savings','balance'),dir:-1};
   applyFilter();
@@ -813,6 +870,7 @@ function renderTable(rows) {
       <td>${escapeHtml(fmtFee(a.mgmtFee))}</td>
       <td onclick="event.stopPropagation()">
         <div class="row-actions">
+          <button class="btn btn-secondary btn-sm" onclick="openForm(${a.id},'savings',true)">שכפל</button>
           ${freezeButton('savings',a.id)}
           <button class="btn btn-edit btn-sm" onclick="openForm(${a.id},'savings')">ערוך</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAsset(${a.id},'savings')">מחק</button>
@@ -842,12 +900,13 @@ function showDetail(id, src) {
 }
 function closeDetail() { document.getElementById('detailBg').classList.remove('open'); }
 
-function openForm(id, src) {
-  const isEdit = (id !== undefined && id !== null);
-  formSrc = isEdit ? (src || 'savings') : (src || activeTab || 'savings');
-  const a = isEdit ? recordsFor(formSrc).find(x=>x.id===id) : null;
+function openForm(id, src, dup) {
+  const hasId = (id !== undefined && id !== null);
+  const isEdit = hasId && !dup;   // dup: open the add form pre-filled from an existing row
+  formSrc = hasId ? (src || 'savings') : (src || activeTab || 'savings');
+  const a = hasId ? recordsFor(formSrc).find(x=>x.id===id) : null;
   const noun = (formSrc==='loans') ? 'רשומה' : 'נכס';
-  document.getElementById('formTitle').textContent = (isEdit ? 'ערוך ' : 'הוסף ') + noun;
+  document.getElementById('formTitle').textContent = (isEdit ? 'ערוך ' : dup ? 'שכפול ' : 'הוסף ') + noun;
   document.getElementById('f_id').value = isEdit ? id : '';
   const defKind = (formSrc==='loans') ? 'Loan' : 'savings';
   ['client','product','kind','institution','employer','policy','balance','monthlyDeposit','mgmtFee','track','agent','notes'].forEach(k=>{
@@ -885,6 +944,7 @@ async function deleteAsset(id, src) {
 }
 
 document.addEventListener('keydown', e => { if (e.key==='Escape') { closeDetail(); closeForm(); }});
+['filterClient','filterProduct','filterInstitution','filterKind','loanFilterClient','loanFilterInstitution','loanFilterKind'].forEach(msRefresh);
 document.getElementById('search').addEventListener('input', applyFilter);
 ['filterClient','filterProduct','filterInstitution','filterKind'].forEach(id => document.getElementById(id).addEventListener('change', applyFilter));
 document.querySelectorAll('th.sortable').forEach(th => {
@@ -955,6 +1015,7 @@ function applyExpenseFilter() {
       <td>${escapeHtml(e.endOfPayment) || '—'}</td>
       <td onclick="event.stopPropagation()">
         <div class="row-actions">
+          <button class="btn btn-secondary btn-sm" onclick="openExpenseForm(${e.id},true)">שכפל</button>
           ${freezeButton('expenses',e.id)}
           <button class="btn btn-edit btn-sm" onclick="openExpenseForm(${e.id})">ערוך</button>
           <button class="btn btn-danger btn-sm" onclick="deleteExpense(${e.id})">מחק</button>
@@ -973,10 +1034,11 @@ function resetExpenseFilters() {
   applyExpenseFilter();
 }
 
-function openExpenseForm(id) {
-  const editing = (id !== undefined && id !== null);
-  const e = editing ? expenses.find(x=>x.id===id) : null;
-  document.getElementById('expenseFormTitle').textContent = editing ? 'ערוך הוצאה' : 'הוסף הוצאה';
+function openExpenseForm(id, dup) {
+  const hasId = (id !== undefined && id !== null);
+  const editing = hasId && !dup;   // dup: open the add form pre-filled from an existing row
+  const e = hasId ? expenses.find(x=>x.id===id) : null;
+  document.getElementById('expenseFormTitle').textContent = editing ? 'ערוך הוצאה' : dup ? 'שכפול הוצאה' : 'הוסף הוצאה';
   document.getElementById('fe_id').value = editing ? id : '';
   ['description','monthly','yearly','numPayments','endOfPayment'].forEach(k=>{
     document.getElementById('fe_'+k).value = e ? (e[k] ?? '') : '';
